@@ -77,8 +77,8 @@ full; [`native/vulkan/shaders/broadphase_contact.comp`](../native/vulkan/shaders
 is its port. Per pair type (faces for VT, edges for EE), each broadphase:
 
 1. computes every element's box and the largest half-extent `H` (a GPU reduction);
-2. sizes the cells `1.01 * (query radius + min(H, H_limit))`, `H_limit` being 4 times the
-   largest rest-pose half-extent, so one runaway element cannot make every cell huge;
+2. sizes the WebGPU cells `1.01 * (query radius + H)`. Vulkan caps `H` at four times the
+   largest rest-pose half-extent (`H_limit`), which WebGPU tracks for diagnostics;
 3. counts the elements per bucket, scans the counts into bucket starts, and scatters each
    element's box record into its bucket's contiguous segment (a counting sort);
 4. for each query element, visits every cell its own box, widened by one cell, touches (at
@@ -88,7 +88,7 @@ is its port. Per pair type (faces for VT, edges for EE), each broadphase:
 
 An element whose box comes within the query radius of the query's box has its centre within
 `query radius + H` of that box, so it lies in a visited cell however stretched it is. Above
-`H_limit` pairs can be missed; the statistics count the broadphases where an element
+`H_limit` the Vulkan backend may miss pairs; the statistics count the broadphases where an element
 exceeded it.
 
 Pairs are appended in batches of 8 with one `atomicAdd` per batch. Their order in the buffer
@@ -99,7 +99,8 @@ order-independent way (the fixed-point scatter, `atomicMin` in Planar-DAT).
 buffer, a rebuild (dispatched indirectly, so it costs nothing otherwise) scans those counts
 into offsets and writes each query's pairs at its offset if all of them fit: the queries
 keep their pairs in index order up to the first that does not fit, and that one and every
-later one get none. The same pairs are dropped in every run.
+later one get none. The same pairs are dropped in every run. On WebGPU, the rebuild flags all four vertices
+of each dropped pair so DAT holds them until the next broadphase.
 
 - The buffers start at 16 pairs per query element (vertices for VT, edges for EE), at least
   65,536, which holds every conformance scene.

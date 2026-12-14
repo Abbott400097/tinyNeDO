@@ -1351,7 +1351,8 @@ class TinyNedoDemo {
     // Self-contact broadphase: hash grid and pair buffers sized for this mesh.
     this.broadphase?.destroy();
     this.broadphase = new Broadphase(this.device, this.bpPipelines,
-      { verts: mesh.N, faces: mesh.F, edges: mesh.E, faceIdx: mesh.faces, edgeIdx: mesh.edges, restPos: mesh.restPos });
+      { verts: mesh.N, faces: mesh.F, edges: mesh.E, faceIdx: mesh.faces, edgeIdx: mesh.edges, restPos: mesh.restPos,
+        csrRowPtr: mesh.csrRowPtr, csrNeighbors: mesh.csrNeighbors });
     this.bpGrowFrame = 0;
     this.bpGrowing = false;
     this.indirectBuf = this.broadphase.indirect;
@@ -1386,7 +1387,7 @@ class TinyNedoDemo {
     });
 
     this.broadphase.bind({
-      sim: this.simUniformBuf, faces: this.facesBuf, edges: this.edgesBuf, restPos: this.restPosBuf, candidate: this.candidateBuf,
+      sim: this.simUniformBuf, faces: this.facesBuf, edges: this.edgesBuf, candidate: this.candidateBuf,
     });
     this.bgs = {
       prepare: [
@@ -1453,16 +1454,16 @@ class TinyNedoDemo {
         bgAuto(this.pNedoFinish, 2, [[3, this.dirBuf], [4, this.poolAccBuf]]),
       ],
       datInit: [
-        bgAuto(this.pDatInit, 0, [[0, this.datUniformBuf]]),
-        bgAuto(this.pDatInit, 1, [[8, this.fracU32Buf]]),
+        bgAuto(this.pDatInit, 0, [[0, this.datUniformBuf], [6, this.capSetBuf]]),
+        bgAuto(this.pDatInit, 1, [[0, this.posCurrBuf], [2, this.candidateBuf], [3, this.updateOutBuf], [8, this.fracU32Buf], [9, this.broadphase.snapshot]]),
       ],
       datApplyPred: [
-        bgAuto(this.pDatApplyPred, 0, [[0, this.datUniformBuf], [6, this.capSetBuf]]),
-        bgAuto(this.pDatApplyPred, 1, [[0, this.posCurrBuf], [1, this.velCurrBuf], [2, this.candidateBuf], [3, this.updateOutBuf], [8, this.fracU32Buf]]),
+        bgAuto(this.pDatApplyPred, 0, [[0, this.datUniformBuf]]),
+        bgAuto(this.pDatApplyPred, 1, [[2, this.candidateBuf], [3, this.updateOutBuf], [8, this.fracU32Buf], [9, this.broadphase.snapshot]]),
       ],
       datApply: [
-        bgAuto(this.pDatApply, 0, [[0, this.datUniformBuf], [6, this.capSetBuf]]),
-        bgAuto(this.pDatApply, 1, [[0, this.posCurrBuf], [1, this.velCurrBuf], [2, this.candidateBuf], [3, this.updateOutBuf], [4, this.rawGradBuf], [5, this.lastGradBuf], [6, this.lastUpdateBuf], [8, this.fracU32Buf]]),
+        bgAuto(this.pDatApply, 0, [[0, this.datUniformBuf]]),
+        bgAuto(this.pDatApply, 1, [[2, this.candidateBuf], [3, this.updateOutBuf], [4, this.rawGradBuf], [5, this.lastGradBuf], [6, this.lastUpdateBuf], [8, this.fracU32Buf], [9, this.broadphase.snapshot]]),
       ],
       datCommitScale: [
         bgAuto(this.pDatCommitScale, 0, []),
@@ -1507,7 +1508,7 @@ class TinyNedoDemo {
       // 2-Way GPU Rigid-Deformable Coupling bind groups
       rigidClear: [bgAuto(this.pRigidClear, 0, [[0, this.rigidUniformBuf], [2, this.rigidAccBuf]])],
       rigidCouple: [bgAuto(this.pRigidCouple, 0, [[0, this.rigidUniformBuf], [1, this.rigidBodiesBuf], [2, this.rigidAccBuf], [3, this.posCurrBuf], [4, this.candidateBuf], [6, this.gradAccBuf]])],
-      rigidProject: [bgAuto(this.pRigidProject, 0, [[0, this.rigidUniformBuf], [1, this.rigidBodiesBuf], [4, this.candidateBuf], [5, this.velCurrBuf]])],
+      rigidProject: [bgAuto(this.pRigidProject, 0, [[0, this.rigidUniformBuf], [1, this.rigidBodiesBuf], [4, this.candidateBuf], [5, this.velCurrBuf], [7, this.updateOutBuf]])],
       rigidIntegrate: [bgAuto(this.pRigidIntegrate, 0, [[0, this.rigidUniformBuf], [1, this.rigidBodiesBuf], [2, this.rigidAccBuf]])],
 
       // 64^3 3D Texture Voxel SDF bind groups
@@ -1530,6 +1531,7 @@ class TinyNedoDemo {
           { binding: 2, resource: this.voxelSdfSampler },
           { binding: 4, resource: { buffer: this.candidateBuf } },
           { binding: 5, resource: { buffer: this.velCurrBuf } },
+          { binding: 7, resource: { buffer: this.updateOutBuf } },
         ],
       })],
 
@@ -2224,7 +2226,7 @@ class TinyNedoDemo {
         broadphaseEvery: 0, buckets: this.broadphase.tableSize, enableEE, indirect: this.indirectBuf,
         rebuildArgs: this.broadphase.rebuildArgs,
       }, {
-        afterPredict: (run) => {
+        beforeDat: (run) => {
           if (hasGpuRigid) run(this.pRigidProject, this.bgs.rigidProject, wgV);
           if (hasVoxelSdf) run(this.pVoxelSdfProject, this.bgs.voxelProject, wgV);
         },
@@ -2237,10 +2239,6 @@ class TinyNedoDemo {
             run(this.pRigidCouple, this.bgs.rigidCouple, wgV);
           }
           if (hasVoxelSdf) run(this.pVoxelSdfGrad, this.bgs.voxelGrad, wgV);
-        },
-        afterApply: (run) => {
-          if (hasGpuRigid) run(this.pRigidProject, this.bgs.rigidProject, wgV);
-          if (hasVoxelSdf) run(this.pVoxelSdfProject, this.bgs.voxelProject, wgV);
         },
         afterSubstep: (run) => {
           if (hasGpuRigid) run(this.pRigidIntegrate, this.bgs.rigidIntegrate, 1);

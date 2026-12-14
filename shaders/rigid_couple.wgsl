@@ -39,6 +39,7 @@ struct RigidParams {
 @group(0) @binding(4) var<storage, read_write> candidate: array<vec4<f32>>;
 @group(0) @binding(5) var<storage, read> vel_curr: array<vec4<f32>>;
 @group(0) @binding(6) var<storage, read_write> grad_acc: array<atomic<u32>>; // 8 u32 per vertex
+@group(0) @binding(7) var<storage, read_write> proposal: array<vec4<f32>>;
 
 // Fixed-point gradient scatter, the same as grad_fix_add in physics_grad.wgsl (which
 // explains it): grad_acc holds 8 u32 per vertex (lo.xyz, flags, hi.xyz, unused), and
@@ -168,7 +169,7 @@ fn rigid_project_sdf(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
     if (i >= rp.num_verts || rp.num_bodies == 0u) { return; }
     if (vel_curr[i].w > 0.5) { return; }
-    var p = candidate[i].xyz;
+    var p = candidate[i].xyz + proposal[i].xyz;
     for (var bi: u32 = 0u; bi < rp.num_bodies; bi++) {
         let b = bodies[bi];
         if (b.half_kind.w < 0.5) { continue; }
@@ -177,7 +178,7 @@ fn rigid_project_sdf(@builtin(global_invocation_id) gid: vec3<u32>) {
             p -= sdf.w * sdf.xyz;
         }
     }
-    candidate[i] = vec4<f32>(p, candidate[i].w);
+    proposal[i] = vec4<f32>(p - candidate[i].xyz, proposal[i].w);
 }
 
 @compute @workgroup_size(16)

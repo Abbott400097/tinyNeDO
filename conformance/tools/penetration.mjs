@@ -15,15 +15,15 @@
  *                between layers  edge and triangle in different layers (rest_pos.w): the layer
  *                                crossings of the stacks
  *                within a layer  same layer, and at least one contact pair that could push them
- *                                apart is outside the rest exclusion: a VT pair of either edge
+ *                                apart is outside the one-ring exclusion: a VT pair of either edge
  *                                end and the triangle, or an EE pair of the edge and one of the
- *                                triangle's edges (the solver's tests, on the rest positions)
- *                excluded        same layer, every one of those five pairs inside the rest
+ *                                triangle's edges (the solver's tests, on the mesh graph)
+ *                excluded        same layer, every one of those five pairs inside the one-ring
  *                                exclusion: no contact force can act on it, whatever the
  *                                broadphase finds (tight folds of one sheet, a tet surface
  *                                folding onto its neighbours)
  *   deep       (vertex, triangle) pairs the broadphase would consider (vertex not in the
- *              triangle, not excluded as rest-pose neighbours of one layer) that are closer than
+ *              triangle, not excluded as one-ring neighbours) that are closer than
  *              half the contact radius, and the smallest such distance.
  *
  * --contact-k overrides the contact stiffness (0 lets the layers pass through each other, which
@@ -137,17 +137,17 @@ function measure(pos, mesh, ctx) {
   };
   const layerOf = (v) => restPos[4 * v + 3];
 
-  const R = (v, k) => restPos[4 * v + k];
-  const rd2 = (x, y) => (x[0] - y[0]) ** 2 + (x[1] - y[1]) ** 2 + (x[2] - y[2]) ** 2;
-  const rp = (v) => [R(v, 0), R(v, 1), R(v, 2)];
-  const mid = (u, w) => [0, 1, 2].map((k) => 0.5 * (R(u, k) + R(w, k)));
-  /** Every VT and EE pair between edge (u, w) and triangle (a, b, c) is inside the rest exclusion. */
-  const excluded = (u, w, a, b, c) => {
-    const rc = [0, 1, 2].map((k) => (R(a, k) + R(b, k) + R(c, k)) / 3);
-    if (rd2(rp(u), rc) >= ctx.restExclR2 || rd2(rp(w), rc) >= ctx.restExclR2) return false;
-    const m = mid(u, w);
-    return [[a, b], [b, c], [c, a]].every(([x, y]) => rd2(m, mid(x, y)) < ctx.restExclR2);
+  const adjacent = (v, a, b, c) => {
+    if (ctx.restExclR2 <= 0) return false;
+    for (let k = mesh.csrRowPtr[v]; k < mesh.csrRowPtr[v + 1]; k++) {
+      const j = mesh.csrNeighbors[k];
+      if (j === a || j === b || j === c) return true;
+    }
+    return false;
   };
+  const excluded = (u, w, a, b, c) =>
+    adjacent(u, a, b, c) && adjacent(w, a, b, c) &&
+    [[a, b], [b, c], [c, a]].every(([x, y]) => adjacent(u, x, y) || adjacent(w, x, y));
 
   let crossInter = 0, crossIntra = 0, crossExcl = 0;
   const crossVerts = new Set();
@@ -175,14 +175,7 @@ function measure(pos, mesh, ctx) {
     for (const f of near(p.map((x) => x - h), p.map((x) => x + h), new Set())) {
       const a = faces[4 * f], b = faces[4 * f + 1], c = faces[4 * f + 2];
       if (v === a || v === b || v === c) continue;
-      if (Math.abs(layerOf(v) - layerOf(a)) < 0.5) {
-        let d2 = 0;
-        for (let k = 0; k < 3; k++) {
-          const rc = (restPos[4 * a + k] + restPos[4 * b + k] + restPos[4 * c + k]) / 3;
-          d2 += (restPos[4 * v + k] - rc) ** 2;
-        }
-        if (d2 < ctx.restExclR2) continue;
-      }
+      if (adjacent(v, a, b, c)) continue;
       const d = pointTriDist2(p, P(a), P(b), P(c));
       if (d < h2) { deep++; minDist = Math.min(minDist, Math.sqrt(d)); }
     }
@@ -211,7 +204,7 @@ async function runOne(gpu, id) {
   const opts = args.contactK === null ? w.opts : { ...w.opts, contactStiffness: args.contactK };
   const ctx = { halfContact: 0.5 * opts.contactRadius, restExclR2: s.restExclR2 };
   const restPos = mesh.restPos ?? mesh.positions;
-  const m = { faces: mesh.faces, edges: mesh.edges, restPos };
+  const m = { ...mesh, restPos };
   const staging = device.createBuffer({ size: s.numVerts * 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
   const samples = [];
   const t0 = performance.now();
