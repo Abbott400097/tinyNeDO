@@ -13,8 +13,8 @@
  * value makes the buffers overflow, to test the rebuild).
  *
  * The reference is every pair that passes the acceptance tests of bp_visit_vt and bp_visit_ee
- * (physics_grad.wgsl) on those positions, with no grid: no shared vertex, rest exclusion within
- * a layer, AABB gap at most the query radius, e0 < e1 for EE, faces with a flag left out. The
+ * (physics_grad.wgsl) on those positions, with no grid: no shared vertex, one-ring
+ * exclusion, AABB gap at most the query radius, e0 < e1 for EE, faces with a flag left out. The
  * tests are replicated in f32 (the GPU may fuse the gap's dot product; a pair within an ulp of
  * the radius could then differ). A pair is a contact when its point-triangle (VT) or
  * segment-segment (EE) distance is below contact_r, the distance below which
@@ -131,7 +131,6 @@ function recorder() {
 
 const fr = Math.fround;
 const dot3f = (x, y, z) => fr(fr(fr(x * x) + fr(y * y)) + fr(z * z));
-const THIRD = fr(1.0 / 3.0);
 
 // ---- exact distances (double precision on the f32 positions) -------------------------------
 
@@ -208,14 +207,22 @@ function newStats() {
 
 /** One broadphase (VT or EE): the reference on the CPU, and the check against the GPU's pairs. */
 function analyse(kind, ctx, snap, st) {
-  const { cand, restPos, restExcl, r2, contactR2, faces, edges, qr } = ctx;
+  const { cand, csrRowPtr, csrNeighbors, restExcl, r2, contactR2, faces, edges, qr } = ctx;
   const isVT = kind === "vt";
   const nE = isVT ? ctx.numFaces : ctx.numEdges;
   const nQ = isVT ? ctx.N : nE;
   const cap = isVT ? ctx.vtCap : ctx.eeCap;
 
-  // Element boxes (min/max are exact in f32) and rest-pose centres as the shader computes them.
-  const lo = new Float32Array(nE * 3), hi = new Float32Array(nE * 3), rc = new Float32Array(nE * 3);
+  const adjacent = (v, a, b, c) => {
+    if (restExcl <= 0) return false;
+    for (let k = csrRowPtr[v]; k < csrRowPtr[v + 1]; k++) {
+      const j = csrNeighbors[k];
+      if (j === a || j === b || j === c) return true;
+    }
+    return false;
+  };
+  // Element boxes (min/max are exact in f32).
+  const lo = new Float32Array(nE * 3), hi = new Float32Array(nE * 3);
   const valid = new Uint8Array(nE);
   let H = 0;
   for (let e = 0; e < nE; e++) {
@@ -223,8 +230,6 @@ function analyse(kind, ctx, snap, st) {
     valid[e] = 1;
     const vs = isVT ? [faces[4 * e], faces[4 * e + 1], faces[4 * e + 2]] : [edges[2 * e], edges[2 * e + 1]];
     for (let k = 0; k < 3; k++) {
-      if (isVT) rc[3 * e + k] = fr(fr(fr(restPos[4 * vs[0] + k] + restPos[4 * vs[1] + k]) + restPos[4 * vs[2] + k]) * THIRD);
-      else rc[3 * e + k] = fr(0.5 * fr(restPos[4 * vs[0] + k] + restPos[4 * vs[1] + k]));
       let l = Infinity, h = -Infinity;
       for (const v of vs) { l = Math.min(l, cand[4 * v + k]); h = Math.max(h, cand[4 * v + k]); }
       lo[3 * e + k] = l; hi[3 * e + k] = h;
@@ -251,14 +256,12 @@ function analyse(kind, ctx, snap, st) {
   let refPairs = 0;
   const pad = 1.02 * c;
   for (let q = 0; q < nQ; q++) {
-    let qa = 0, qb = 0, layer, rqx, rqy, rqz, l0, h0;
+    let qa = 0, qb = 0, l0, h0;
     if (isVT) {
       l0 = h0 = [cand[4 * q], cand[4 * q + 1], cand[4 * q + 2]];
-      layer = restPos[4 * q + 3]; rqx = restPos[4 * q]; rqy = restPos[4 * q + 1]; rqz = restPos[4 * q + 2];
     } else {
       qa = edges[2 * q]; qb = edges[2 * q + 1];
       l0 = [lo[3 * q], lo[3 * q + 1], lo[3 * q + 2]]; h0 = [hi[3 * q], hi[3 * q + 1], hi[3 * q + 2]];
-      layer = restPos[4 * qa + 3]; rqx = rc[3 * q]; rqy = rc[3 * q + 1]; rqz = rc[3 * q + 2];
     }
     const c0 = [0, 1, 2].map((a) => Math.floor((l0[a] - pad) / c)), c1 = [0, 1, 2].map((a) => Math.floor((h0[a] + pad) / c));
     let mine = null;
@@ -270,18 +273,14 @@ function analyse(kind, ctx, snap, st) {
         if (isVT) {
           fx = faces[4 * e]; fy = faces[4 * e + 1]; fz = faces[4 * e + 2];
           if (q === fx || q === fy || q === fz) continue;
-          if (Math.abs(fr(layer - restPos[4 * fx + 3])) < 0.5) {
-            if (dot3f(fr(rqx - rc[3 * e]), fr(rqy - rc[3 * e + 1]), fr(rqz - rc[3 * e + 2])) < restExcl) continue;
-          }
+          if (adjacent(q, fx, fy, fz)) continue;
           const g = [0, 1, 2].map((a) => Math.max(fr(lo[3 * e + a] - l0[a]), fr(l0[a] - hi[3 * e + a]), 0));
           if (!(dot3f(g[0], g[1], g[2]) <= r2)) continue;
         } else {
           if (!(q < e)) continue;
           ex = edges[2 * e]; ey = edges[2 * e + 1];
           if (qa === ex || qa === ey || qb === ex || qb === ey) continue;
-          if (Math.abs(fr(layer - restPos[4 * ex + 3])) < 0.5) {
-            if (dot3f(fr(rqx - rc[3 * e]), fr(rqy - rc[3 * e + 1]), fr(rqz - rc[3 * e + 2])) < restExcl) continue;
-          }
+          if (adjacent(qa, ex, ey) || adjacent(qb, ex, ey)) continue;
           const g = [0, 1, 2].map((a) => Math.max(fr(l0[a] - hi[3 * e + a]), fr(lo[3 * e + a] - h0[a]), 0));
           if (!(dot3f(g[0], g[1], g[2]) <= r2)) continue;
         }
@@ -370,7 +369,8 @@ async function runOne(gpu, id, mesh, opts, pack, frames, every, shaders, weights
 
   const qr = fr(opts.queryRadius);
   const ctx = {
-    N, numFaces: F, numEdges: E, faces: mesh.faces, edges: mesh.edges, restPos: mesh.restPos ?? mesh.positions,
+    N, numFaces: F, numEdges: E, faces: mesh.faces, edges: mesh.edges,
+    csrRowPtr: mesh.csrRowPtr, csrNeighbors: mesh.csrNeighbors,
     restExcl: fr(s.restExclR2), r2: fr(qr * qr), qr, contactR2: opts.contactRadius ** 2,
     vtCap: bp.vtCapacity, eeCap: bp.eeCapacity,
   };

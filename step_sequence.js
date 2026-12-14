@@ -8,7 +8,7 @@
  *
  * One substep:
  *
- *   prepare → broadphase → DAT on the predicted step → [afterPredict]
+ *   prepare → broadphase → [beforeDat] → DAT on the predicted step → [afterPredict]
  *   (broadphase, per primitive kind: element boxes and the cell size → bucket counts → bucket
  *    starts → bucket lists → query; then, only after a pair buffer overflowed, a deterministic
  *    rebuild of the pairs (broadphase.js, physics_grad.wgsl section 4))
@@ -17,7 +17,7 @@
  *     vertex, elastic and tet gradients → [afterElastic] → VT and EE contact → [afterContact]
  *     → resolve (adds the fixed-point scatter sum to the vertex term)
  *     Tiny-NeDO V-cycle (super level when supers > 0)
- *     DAT on the update → [afterApply] → commit step scale )
+ *     [beforeDat] → DAT on the update → [afterApply] → commit step scale )
  *   finish → [afterSubstep]
  */
 
@@ -45,7 +45,7 @@ export const STEP_STAGES = Object.freeze([
   "datVt", "datEe", "datApply", "datCommitScale", "finishStep",
 ]);
 
-export const STEP_HOOKS = Object.freeze(["afterPredict", "afterElastic", "afterContact", "afterApply", "afterSubstep"]);
+export const STEP_HOOKS = Object.freeze(["beforeDat", "afterPredict", "afterElastic", "afterContact", "afterApply", "afterSubstep"]);
 
 const COUNTS = ["verts", "faces", "hinges", "edges", "tets", "clusters", "supers", "substeps", "iterations", "broadphaseEvery", "buckets"];
 const PLAN_KEYS = [...COUNTS, "enableEE", "indirect", "rebuildArgs"];
@@ -128,7 +128,7 @@ export function encodeSubsteps(pass, stages, plan, hooks = {}) {
     runIndirect("bpRebuild" + sfx, write, plan.rebuildArgs);
   };
   const broadphase = () => {
-    run("bpClear", wgB);
+    run("bpClear", Math.max(wgB, wgV));
     if (faces > 0) build("", faces, plan.verts);
     if (enableEE) {
       run("bpClearEE", wgB);
@@ -143,6 +143,7 @@ export function encodeSubsteps(pass, stages, plan, hooks = {}) {
   for (let s = 0; s < plan.substeps; s++) {
     run("prepare", wgV);
     broadphase();
+    hook("beforeDat");
     run("datInit", wgV);
     runIndirect("datVtPred", VT_ARGS);
     if (enableEE) runIndirect("datEePred", EE_ARGS);
@@ -179,6 +180,7 @@ export function encodeSubsteps(pass, stages, plan, hooks = {}) {
       run("nedoUpdate", wgV);
       run("nedoFinish", wgV);
 
+      hook("beforeDat");
       run("datInit", wgV);
       runIndirect("datVt", VT_ARGS);
       if (enableEE) runIndirect("datEe", EE_ARGS);

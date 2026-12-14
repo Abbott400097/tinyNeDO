@@ -12,7 +12,7 @@ export type StepStageName =
   | "superClear" | "superRestrict" | "superHop1" | "superHop2" | "superProlong"
   | "nedoCoarse2" | "nedoProlong" | "nedoUpdate" | "nedoFinish"
   | "datVt" | "datEe" | "datApply" | "datCommitScale" | "finishStep";
-export type StepHookName = "afterPredict" | "afterElastic" | "afterContact" | "afterApply" | "afterSubstep";
+export type StepHookName = "beforeDat" | "afterPredict" | "afterElastic" | "afterContact" | "afterApply" | "afterSubstep";
 
 export declare const STEP_STAGES: readonly StepStageName[];
 export declare const STEP_HOOKS: readonly StepHookName[];

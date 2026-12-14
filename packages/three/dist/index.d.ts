@@ -17,7 +17,7 @@ type StepStageName =
   | "superClear" | "superRestrict" | "superHop1" | "superHop2" | "superProlong"
   | "nedoCoarse2" | "nedoProlong" | "nedoUpdate" | "nedoFinish"
   | "datVt" | "datEe" | "datApply" | "datCommitScale" | "finishStep";
-type StepHookName = "afterPredict" | "afterElastic" | "afterContact" | "afterApply" | "afterSubstep";
+type StepHookName = "beforeDat" | "afterPredict" | "afterElastic" | "afterContact" | "afterApply" | "afterSubstep";
 
 declare const STEP_STAGES: readonly StepStageName[];
 declare const STEP_HOOKS: readonly StepHookName[];
@@ -59,7 +59,7 @@ export interface TinyNedoCapsule {
 export interface TinyNedoMeshData {
   positions: Float32Array;        // [N * 4] (xyz, mass)
   restPos?: Float32Array;         // [N * 4] (rx, ry, rz, layer_id); defaults to positions
-  restExclR2?: number;            // Squared same-layer rest-pose exclusion radius
+  restExclR2?: number;            // WebGPU excludes one-ring neighbors when positive, only shared vertices when zero
   pinned: Float32Array;           // [N] (0 or 1)
   faces: Uint32Array;             // [F * 4] (i, j, k, 0)
   faceDmInv: Float32Array;        // [F * 4] (dm00, dm10, dm01, dm11)
@@ -132,9 +132,9 @@ export interface TinyNedoPairStats {
   broadphases: number;
   /** Largest per-axis half-extent of an element's box. */
   maxHalfExtent: number;
-  /** The cell size uses at most this half-extent (4 times the largest in the rest pose). */
+  /** Diagnostic threshold of 4 times the largest rest-pose half-extent. */
   halfExtentLimit: number;
-  /** Broadphases with an element above that limit: its pairs can be missed. */
+  /** Broadphases exceeding that threshold. The grid still covers the full extent. */
   overLimit: number;
 }
 
@@ -279,7 +279,7 @@ export declare class TinyNedoWebGPUSolver {
   setCapsules(capsules: TinyNedoCapsule[]): void;
   /**
    * Upload per-vertex kinematic pin targets: [N * 4] of (tx, ty, tz, active > 0.5).
-   * Pinned vertices follow these targets from the next step on.
+   * Pins move toward targets subject to the contact planes and query radius.
    */
   setPinTargets(targets: Float32Array): void;
   /** Whether a step with `opts` runs edge-edge contact (on by default when the mesh has edges). */

@@ -118,7 +118,6 @@ export class TinyNedoWebGPUSolver {
     this.logScaleBuf = mkBuf(new Float32Array([initLogS, initLogS, initLogS, 0, initLogS, initLogS, initLogS, 0]), S);
     this.updateOutBuf = mkBuf(N * 16, S);
 
-    const predDispBuf = mkBuf(N * 16, S);
     const reduceStatsBuf = mkBuf(this.reduceParts * 16, S);
     const h0Buf = mkBuf(N * 32 * 4, S);
     const vBuf = mkBuf(N * 32 * 4, S);
@@ -145,7 +144,8 @@ export class TinyNedoWebGPUSolver {
     const mPhys = device.createShaderModule({ code: shaders.physics });
     // Self-contact broadphase: hash grid, pair buffers and their dispatch arguments.
     this.broadphase = new Broadphase(device, createBroadphasePipelines(device, mPhys),
-      { verts: N, faces: F, edges: E, faceIdx: mesh.faces, edgeIdx: mesh.edges, restPos },
+      { verts: N, faces: F, edges: E, faceIdx: mesh.faces, edgeIdx: mesh.edges, restPos,
+        csrRowPtr: mesh.csrRowPtr, csrNeighbors: mesh.csrNeighbors },
       { pairsPerElement: opts.pairsPerElement });
     this.indirectBuf = this.broadphase.indirect;
     const mTet = device.createShaderModule({ code: shaders.tet });
@@ -196,12 +196,12 @@ export class TinyNedoWebGPUSolver {
       });
 
     this.broadphase.bind({
-      sim: this.simUniformBuf, faces: this.facesBuf, edges: edgesBuf, restPos: restPosBuf, candidate: this.candidateBuf,
+      sim: this.simUniformBuf, faces: this.facesBuf, edges: edgesBuf, candidate: this.candidateBuf,
     });
     this.bgs = {
       prepare: [
         bgAuto(this.pPrepare, 0, [[0, this.simUniformBuf]]),
-        bgAuto(this.pPrepare, 1, [[0, this.posCurrBuf], [1, this.velCurrBuf], [2, this.inertialBuf], [3, this.candidateBuf], [5, predDispBuf]]),
+        bgAuto(this.pPrepare, 1, [[0, this.posCurrBuf], [1, this.velCurrBuf], [2, this.inertialBuf], [3, this.candidateBuf], [5, this.updateOutBuf]]),
         bgAuto(this.pPrepare, 2, []),
         bgAuto(this.pPrepare, 3, [[0, this.capSetBuf], [1, this.pinTargetsBuf]]),
       ],
@@ -263,16 +263,16 @@ export class TinyNedoWebGPUSolver {
         bgAuto(this.pNedoFinish, 2, [[3, dirBuf], [4, poolAccBuf]]),
       ],
       datInit: [
-        bgAuto(this.pDatInit, 0, [[0, this.datUniformBuf]]),
-        bgAuto(this.pDatInit, 1, [[8, fracU32Buf]]),
+        bgAuto(this.pDatInit, 0, [[0, this.datUniformBuf], [6, this.capSetBuf]]),
+        bgAuto(this.pDatInit, 1, [[0, this.posCurrBuf], [2, this.candidateBuf], [3, this.updateOutBuf], [8, fracU32Buf], [9, this.broadphase.snapshot]]),
       ],
       datApplyPred: [
-        bgAuto(this.pDatApplyPred, 0, [[0, this.datUniformBuf], [6, this.capSetBuf]]),
-        bgAuto(this.pDatApplyPred, 1, [[0, this.posCurrBuf], [1, this.velCurrBuf], [2, this.candidateBuf], [3, predDispBuf], [8, fracU32Buf]]),
+        bgAuto(this.pDatApplyPred, 0, [[0, this.datUniformBuf]]),
+        bgAuto(this.pDatApplyPred, 1, [[2, this.candidateBuf], [3, this.updateOutBuf], [8, fracU32Buf], [9, this.broadphase.snapshot]]),
       ],
       datApply: [
-        bgAuto(this.pDatApply, 0, [[0, this.datUniformBuf], [6, this.capSetBuf]]),
-        bgAuto(this.pDatApply, 1, [[0, this.posCurrBuf], [1, this.velCurrBuf], [2, this.candidateBuf], [3, this.updateOutBuf], [4, this.rawGradBuf], [5, this.lastGradBuf], [6, this.lastUpdateBuf], [8, fracU32Buf]]),
+        bgAuto(this.pDatApply, 0, [[0, this.datUniformBuf]]),
+        bgAuto(this.pDatApply, 1, [[2, this.candidateBuf], [3, this.updateOutBuf], [4, this.rawGradBuf], [5, this.lastGradBuf], [6, this.lastUpdateBuf], [8, fracU32Buf], [9, this.broadphase.snapshot]]),
       ],
       datCommitScale: [
         bgAuto(this.pDatCommitScale, 0, []),
@@ -307,7 +307,7 @@ export class TinyNedoWebGPUSolver {
       ];
     }
 
-    this.pairPassBufs = { edges: edgesBuf, predDisp: predDispBuf, frac: fracU32Buf };
+    this.pairPassBufs = { edges: edgesBuf, frac: fracU32Buf };
     this.bindPairPasses();
   }
 
@@ -316,7 +316,7 @@ export class TinyNedoWebGPUSolver {
    * buffers when it makes the EE structures or grows (broadphase.js), and its version tells.
    */
   bindPairPasses() {
-    const d = this.device, bp = this.broadphase, { edges, predDisp, frac } = this.pairPassBufs;
+    const d = this.device, bp = this.broadphase, { edges, frac } = this.pairPassBufs;
     const bgAuto = (pipe, group, pairs) => d.createBindGroup({
       layout: pipe.getBindGroupLayout(group),
       entries: pairs.map(([binding, buffer]) => ({ binding, resource: { buffer } })),
@@ -332,7 +332,6 @@ export class TinyNedoWebGPUSolver {
         bgAuto(this.pVtContactGrad, 1, [[0, this.posCurrBuf], [3, this.candidateBuf], [6, this.gradAccBuf]]),
         bgAuto(this.pVtContactGrad, 2, [[2, bp.vtPairs], [3, counts]]),
       ],
-      datVtPred: datVt(predDisp),
       datVt: datVt(this.updateOutBuf),
     });
     if (bp.eePairs) {
@@ -346,7 +345,6 @@ export class TinyNedoWebGPUSolver {
           bgAuto(this.pEeContactGrad, 1, [[0, this.posCurrBuf], [3, this.candidateBuf], [6, this.gradAccBuf]]),
           bgAuto(this.pEeContactGrad, 2, [[3, counts], [4, bp.eePairs]]),
         ],
-        datEePred: datEe(predDisp),
         datEe: datEe(this.updateOutBuf),
       });
     }
@@ -478,8 +476,8 @@ export class TinyNedoWebGPUSolver {
       prepare: [this.pPrepare, b.prepare],
       ...this.broadphase.stages,
       datInit: [this.pDatInit, b.datInit],
-      datVtPred: [this.pDatVtTrunc, b.datVtPred],
-      datEePred: [this.pDatEeTrunc, b.datEePred],
+      datVtPred: [this.pDatVtTrunc, b.datVt],
+      datEePred: [this.pDatEeTrunc, b.datEe],
       datApplyPred: [this.pDatApplyPred, b.datApplyPred],
       vertexGrad: [this.pVertexGrad, b.vertexGrad],
       elasticGrad: [this.pElasticGrad, b.elasticGrad],

@@ -21,7 +21,7 @@
 /** Words of state after each table's 2 * tableSize bucket words (physics_grad.wgsl, BP_*). */
 const STATE_WORDS = 16;
 const S_H = 0, S_KEPT = 1, S_HLIM = 2, S_MAX_TOTAL = 4, S_OVERFLOWS = 5, S_BROADPHASES = 6, S_MAX_H = 7, S_H_CAPPED = 8;
-/** The cell size uses at most this many times the largest rest-pose half-extent of an element. */
+/** Diagnostic threshold as a multiple of the largest rest-pose half-extent. */
 const H_LIMIT_FACTOR = 4;
 const SCAN_BLOCK = 1024;
 const MIN_PAIRS = 65536;
@@ -209,7 +209,7 @@ export class Broadphase {
    * @param {GPUDevice} device
    * @param {ReturnType<typeof createBroadphasePipelines>} pipelines
    * @param {{ verts: number, faces: number, edges: number, faceIdx: Uint32Array, edgeIdx: Uint32Array,
-   *           restPos: Float32Array }} mesh  faceIdx: 4 per face (a, b, c, flag); edgeIdx: 2 per edge;
+   *           restPos: Float32Array, csrRowPtr: Uint32Array, csrNeighbors: Uint32Array }} mesh  faceIdx: 4 per face (a, b, c, flag); edgeIdx: 2 per edge;
    *   restPos: 4 per vertex.
    * @param {{ pairsPerElement?: number }} [opts] pairsPerElement: initial pair buffer capacity per
    *   query element (default 16, and then at least 65,536 pairs).
@@ -240,6 +240,14 @@ export class Broadphase {
     /** Bound in place of the EE buffers until they exist; the kernels that could read it do not run. */
     this.placeholder = this.mk(16);
     this.pairCounts = this.mk(16);
+    this.snapshot = this.mk(mesh.verts * 16);
+    // Pack both parts of the fine graph into a single binding to keep
+    // query and rebuild at WebGPU's limit of eight storage buffers.
+    const graph = new Uint32Array(mesh.csrRowPtr.length + mesh.csrNeighbors.length);
+    graph.set(mesh.csrRowPtr);
+    graph.set(mesh.csrNeighbors, mesh.csrRowPtr.length);
+    this.graph = this.mk(graph.byteLength);
+    device.queue.writeBuffer(this.graph, 0, graph);
     /** VT (offset 0) and EE (offset 16) dispatch arguments of the pair passes. */
     this.indirect = this.mk(32, S | GPUBufferUsage.INDIRECT);
     /** The rebuild's dispatch arguments (bpCheck): VT at 0, 16, 32; EE at 48, 64, 80. */
@@ -351,7 +359,7 @@ export class Broadphase {
   /**
    * Bind groups for the stages, from the solver's buffers. The EE stages exist once ensureEE()
    * has made the EE structures.
-   * @param {{ sim: GPUBuffer, faces: GPUBuffer, edges: GPUBuffer, restPos: GPUBuffer, candidate: GPUBuffer }} b
+   * @param {{ sim: GPUBuffer, faces: GPUBuffer, edges: GPUBuffer, candidate: GPUBuffer }} b
    */
   bind(b) {
     this.solverBuffers = b;
@@ -367,10 +375,10 @@ export class Broadphase {
     const scan = (pipe, uniform, data) => [bg(pipe, 0, [[0, uniform], [1, data], [2, this.blockSums]])];
     const check = (pipe, args) => [bg(pipe, 0, [[3, this.checkUniform], [4, this.pairCounts], [5, t.table],
       [6, e ? e.table : this.placeholder], [7, args]])];
-    const vtQuery = (pipe) => phys(pipe, [[1, b.faces], [7, b.restPos]], cand,
+    const vtQuery = (pipe) => phys(pipe, [[1, b.faces], [8, this.graph]], [[7, this.snapshot]],
       [[0, t.table], [1, t.cells], [2, this.vtPairs], [3, this.pairCounts], [7, t.q]]);
     const stages = {
-      bpClear: [p.clear, phys(p.clear, [], [], [[0, t.table], [3, this.pairCounts]])],
+      bpClear: [p.clear, phys(p.clear, [], [...cand, [7, this.snapshot]], [[0, t.table], [3, this.pairCounts]])],
       bpExtent: [p.extent, phys(p.extent, [[1, b.faces]], cand, [[0, t.table], [5, t.elems]])],
       bpCount: [p.count, phys(p.count, [], [], [[0, t.table], [5, t.elems], [6, t.rank]])],
       bpScan: [p.scanBlocks, scan(p.scanBlocks, this.scanUniforms.table, t.table)],
@@ -384,7 +392,7 @@ export class Broadphase {
       buildIndirect: [p.buildIndirect, check(p.buildIndirect, this.indirect)],
     };
     if (e) {
-      const eeQuery = (pipe) => phys(pipe, [[6, b.edges], [7, b.restPos]], cand,
+      const eeQuery = (pipe) => phys(pipe, [[6, b.edges], [8, this.graph]], [[7, this.snapshot]],
         [[0, e.table], [1, e.cells], [3, this.pairCounts], [4, this.eePairs], [7, e.q]]);
       Object.assign(stages, {
         bpClearEE: [p.clearEE, phys(p.clearEE, [], [], [[0, e.table], [3, this.pairCounts]])],
@@ -408,8 +416,8 @@ export class Broadphase {
    * Broadphase statistics since the buffers were made, read back asynchronously (no step waits
    * for it). Per pair type: the capacity, the largest pair total a broadphase needed, how many
    * broadphases overflowed (and dropped pairs, see physics_grad.wgsl), how many ran, the largest
-   * element half-extent seen and the limit the cell size uses, and how many broadphases had an
-   * element above that limit (its pairs can be missed). EE is all zeros until ensureEE().
+   * element half-extent seen and the diagnostic threshold, and how many broadphases had an
+   * element above that threshold. EE is all zeros until ensureEE().
    */
   async readStats() {
     const d = this.device;

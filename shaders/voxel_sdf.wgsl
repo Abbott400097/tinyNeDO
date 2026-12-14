@@ -20,6 +20,7 @@ struct VoxelSdfParams {
 @group(0) @binding(4) var<storage, read_write> candidate: array<vec4<f32>>;
 @group(0) @binding(5) var<storage, read> vel_curr: array<vec4<f32>>;
 @group(0) @binding(6) var<storage, read_write> grad_acc: array<atomic<u32>>; // 8 u32 per vertex
+@group(0) @binding(7) var<storage, read_write> proposal: array<vec4<f32>>;
 
 // Fixed-point gradient scatter, the same as grad_fix_add in physics_grad.wgsl (which
 // explains it): grad_acc holds 8 u32 per vertex (lo.xyz, flags, hi.xyz, unused), and
@@ -87,7 +88,7 @@ fn voxel_sdf_project(@builtin(global_invocation_id) gid: vec3<u32>) {
     let nverts = u32(vsdf.contact.w);
     if (vsdf.bmin.w < 0.5 || i >= nverts || vel_curr[i].w > 0.5) { return; }
 
-    let p = candidate[i].xyz;
+    let p = candidate[i].xyz + proposal[i].xyz;
     let uvw = (p - vsdf.bmin.xyz) * vsdf.inv_size.xyz;
     if (any(uvw < vec3<f32>(0.01)) || any(uvw > vec3<f32>(0.99))) { return; }
 
@@ -95,7 +96,7 @@ fn voxel_sdf_project(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (s4.w < 0.0) {
         let n_len = length(s4.xyz);
         if (n_len > 1.0e-5) {
-            candidate[i] = vec4<f32>(p - s4.w * (s4.xyz / n_len), candidate[i].w);
+            proposal[i] = vec4<f32>(proposal[i].xyz - s4.w * (s4.xyz / n_len), proposal[i].w);
         }
     }
 }

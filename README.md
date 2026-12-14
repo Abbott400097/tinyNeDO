@@ -54,6 +54,14 @@ Attach any indexed `THREE.BufferGeometry` in ~10 lines via [`tinynedo-three`](pa
 
 ---
 
+## WebGPU self-contact
+
+The engine, browser demo and Three.js package adapt [NeDO’s collision search](https://github.com/zhojyu/nedo/blob/14a766475742df020e00b6a6bc626a9781d5d96f/nedo/collision/counting.py) and [Divide and Truncate (DAT)](https://github.com/zhojyu/nedo/blob/14a766475742df020e00b6a6bc626a9781d5d96f/nedo/collision/dat.py). The GPU checks vertex–triangle and edge–edge motion against separating planes before accepting predictions and solver updates. Keep edge–edge contact enabled for cloth. Start from separated surfaces. DAT limits new crossings and cannot untangle an existing intersection.
+
+- The WebGPU solver uses mesh connectivity to exclude immediate neighbors, so disconnected panels can collide even if they start close together. Set `mesh.restExclR2 = 0` before construction to exclude only pairs that share a vertex.
+- Pin targets and collider corrections participate in the same checks. Fast pins may lag their targets. Increase substeps for large moves. If a contact buffer fills, vertices in omitted pairs hold their positions until the next search.
+- Run `node conformance/check_self_contact.mjs` after `npm ci --prefix conformance` to exercise the WGSL collision cases on a WebGPU adapter.
+
 ## Benchmarks
 
 ### Tiny-NeDO v3 (3-Level V-Cycle) & Batched Multi-Env CUDA RL (`B = 1..1024`)

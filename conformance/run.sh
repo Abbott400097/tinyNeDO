@@ -32,6 +32,7 @@ WEIGHTS=../weights/tiny_nedo_v3_w32.f16.bin
 VK_DIR=../native/vulkan
 
 [ -d node_modules/webgpu ] || npm ci --no-audit --no-fund
+node check_self_contact.mjs
 node pack_scenes.mjs
 rm -rf out/results out/rerun
 

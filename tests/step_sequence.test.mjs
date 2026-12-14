@@ -60,6 +60,8 @@ test("workgroup counts and indirect offsets", () => {
   const n = (stage) => d.find((x) => x.stage === stage);
   assert.equal(n("prepare").n, 2);
   assert.equal(n("bpClear").n, 4096 / 64);
+  const big = record({ ...PLAN, verts: 4097 });
+  assert.equal(big.find(x => x.stage === "bpClear").n, 4096 / 64 + 1);
   assert.equal(n("bpClearEE").n, 4096 / 64);
   for (const s of ["bpExtent", "bpCount", "bpScatter"]) assert.equal(n(s).n, Math.ceil(150 / 64), s);
   for (const s of ["bpExtentEE", "bpCountEE", "bpScatterEE", "bpQueryEE"]) assert.equal(n(s).n, Math.ceil(250 / 64), s);
@@ -110,6 +112,10 @@ test("hooks run at their points, once per substep or per iteration", () => {
   const hooks = Object.fromEntries(STEP_HOOKS.map((h) => [h, (dispatch) => dispatch({ hookStage: h }, [], 1)]));
   const names = record({ ...PLAN, substeps: 2, iterations: 3 }, { hooks }).map((d) => d.stage);
   const count = (h) => names.filter((n) => n === h).length;
+  assert.equal(count("beforeDat"), 8);
+  for (const [i, stage] of names.entries()) {
+    if (stage === "datInit") assert.equal(names[i - 1], "beforeDat");
+  }
   assert.equal(count("afterPredict"), 2);
   assert.equal(count("afterSubstep"), 2);
   for (const h of ["afterElastic", "afterContact", "afterApply"]) assert.equal(count(h), 6, h);
@@ -165,7 +171,8 @@ test("engine.js and demo.js map exactly the stages of the sequence", () => {
   assert.deepEqual(Object.keys(stages), [...STEP_STAGES]);
   assert.equal(stages.buildIndirect[1][0].bg, "buildIndirect");
   assert.equal(stages.datVtPred[0].pipeline, "pDatVtTrunc");
-  assert.equal(stages.datVtPred[1][0].bg, "datVtPred");
+  assert.equal(stages.datVtPred[1][0].bg, stages.datVt[1][0].bg);
+  assert.equal(stages.datEePred[1][0].bg, stages.datEe[1][0].bg);
 });
 
 /** A stand-in GPU device: buffers, pipelines and bind groups are plain records. */
@@ -187,7 +194,7 @@ test("broadphase sizes follow the mesh, and bind provides the broadphase stages 
   const pipelines = createBroadphasePipelines(device, { code: "physics" });
   const mesh = (verts, faces, edges) => ({
     verts, faces, edges, faceIdx: new Uint32Array(faces * 4), edgeIdx: new Uint32Array(edges * 2),
-    restPos: new Float32Array(verts * 4),
+    restPos: new Float32Array(verts * 4), csrRowPtr: new Uint32Array(verts + 1), csrNeighbors: new Uint32Array(0),
   });
   const small = new Broadphase(device, pipelines, mesh(100, 150, 250));
   assert.equal(small.tableSize, 1024);
@@ -232,5 +239,5 @@ test("broadphase sizes follow the mesh, and bind provides the broadphase stages 
   assert.equal(big.version, v + 1);
   // The query binds every buffer it reads (8 storage buffers, the per-stage limit).
   const q = big.stages.bpQuery[1];
-  assert.deepEqual(q.map((bg) => bg.bindings), [[0, 1, 7], [3], [0, 1, 2, 3, 7]]);
+  assert.deepEqual(q.map((bg) => bg.bindings), [[0, 1, 8], [7], [0, 1, 2, 3, 7]]);
 });
